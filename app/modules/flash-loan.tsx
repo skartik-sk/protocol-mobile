@@ -1,16 +1,33 @@
 import { router } from 'expo-router';
 import { ArrowRight, Zap } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
 import Input from '../../components/ui/Input';
 import { animations, colors } from '../../constants/colors';
+import { useWalletUi } from '@/components/solana/use-wallet-ui';
+import { LAMPORTS_PER_SOL } from '@solana/web3.js';
+import {
+  flashLoanFee,
+  useFundFlashVault,
+  useFlashBorrow,
+  useGetFlashVault,
+} from '@/hooks/use-flash-loan';
+import { lamportsToSol } from '@/hooks/program-helpers';
 
 const FlashLoanScreen = () => {
   const [amount, setAmount] = useState('');
+  const [fundAmount, setFundAmount] = useState('');
   const [isExecuting, setIsExecuting] = useState(false);
+  const { account } = useWalletUi();
+
+  const flashVault = useGetFlashVault();
+  const flashBorrow = useFlashBorrow();
+  const fundVault = useFundFlashVault();
+
+  const liquidity = flashVault.data?.liquidity ?? 0n;
 
   // Animated values for zap flow
   const [step1Opacity] = useState(new Animated.Value(1));
@@ -22,28 +39,35 @@ const FlashLoanScreen = () => {
     router.back();
   };
 
+  const parsedAmount = parseFloat(amount) || 0;
+
   const handleExecute = () => {
+    if (!account || parsedAmount <= 0) return;
     setIsExecuting(true);
 
-    // Start zap flow animation
-    Animated.sequence([
-      Animated.timing(zapPosition, {
-        toValue: 1,
-        duration: animations.duration.zap,
-        useNativeDriver: false,
-      }),
-      Animated.timing(zapPosition, {
-        toValue: 2,
-        duration: animations.duration.zap,
-        useNativeDriver: false,
-      }),
-    ]).start();
+    flashBorrow
+      .mutateAsync({ amountSol: parsedAmount })
+      .then(({ signature, feeLamports }) => {
+        console.log(`Flash loan ok: ${signature} (fee ${Number(feeLamports) / LAMPORTS_PER_SOL} SOL)`);
+      })
+      .catch((err) => console.log('Flash loan failed', err))
+      .finally(() => {
+        setIsExecuting(false);
+        zapPosition.setValue(0);
+      });
+  };
 
-    // Reset after execution
-    setTimeout(() => {
-      setIsExecuting(false);
-      zapPosition.setValue(0);
-    }, 2000);
+  const handleFund = () => {
+    if (!account) return;
+    const sol = parseFloat(fundAmount) || 0;
+    if (sol <= 0) return;
+    fundVault
+      .mutateAsync({ amountSol: sol })
+      .then(({ signature }) => {
+        console.log(`Funded flash vault: ${signature}`);
+        setFundAmount('');
+      })
+      .catch((err) => console.log('Funding failed', err));
   };
 
   useEffect(() => {
@@ -92,6 +116,14 @@ const FlashLoanScreen = () => {
             </View>
             <Text style={styles.statusText}>FLASH_PROTO</Text>
           </View>
+        </View>
+
+        {/* Protocol Liquidity */}
+        <View style={styles.liquidityBar}>
+          <Text style={styles.liquidityLabel}>PROTOCOL_LIQUIDITY</Text>
+          <Text style={styles.liquidityValue}>
+            {flashVault.isLoading ? <ActivityIndicator size="small" /> : `${lamportsToSol(liquidity)} SOL`}
+          </Text>
         </View>
 
         {/* Atomic Transaction Block */}
@@ -202,13 +234,13 @@ const FlashLoanScreen = () => {
         {/* Execute Button */}
         <View style={styles.executeContainer}>
           <Button
-            title="INITIATE FLASH LOOP"
+            title={flashBorrow.isPending ? 'LOOP RUNNING…' : 'INITIATE FLASH LOOP'}
             variant="accentBackground"
             size="large"
             uppercase={true}
             tracking="widest"
             onPress={handleExecute}
-            disabled={isExecuting}
+            disabled={isExecuting || flashBorrow.isPending || !account || liquidity === 0n}
             icon={
               <View style={styles.buttonIconContainer}>
                 <Zap
@@ -221,6 +253,35 @@ const FlashLoanScreen = () => {
               </View>
             }
           />
+        </View>
+
+        {/* Fund Liquidity */}
+        <View style={styles.fundContainer}>
+          <View style={styles.fundHeader}>
+            <Text style={styles.liquidityLabel}>ADD_LIQUIDITY (EARN THE 0.09% FEE)</Text>
+          </View>
+          <View style={styles.fundRow}>
+            <View style={styles.fundInput}>
+              <Input
+                size="medium"
+                variant="default"
+                placeholder="0.00 SOL"
+                value={fundAmount}
+                onChangeText={setFundAmount}
+                keyboardType="decimal-pad"
+              />
+            </View>
+            <View style={styles.fundButton}>
+              <Button
+                title={fundVault.isPending ? 'SIGNING…' : 'FUND'}
+                variant="secondary"
+                size="medium"
+                uppercase={true}
+                onPress={handleFund}
+                disabled={!account || fundVault.isPending}
+              />
+            </View>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -421,6 +482,54 @@ const styles = StyleSheet.create({
   },
 
   // Execute Button
+  liquidityBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.blueDarkO5,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    marginHorizontal: 24,
+    marginBottom: 16,
+  },
+  liquidityLabel: {
+    fontFamily: 'monospace',
+    fontSize: 10,
+    color: colors.text,
+    opacity: 0.6,
+    letterSpacing: 0.1,
+    textTransform: 'uppercase',
+  },
+  liquidityValue: {
+    fontFamily: 'monospace',
+    fontSize: 13,
+    color: colors.text,
+    fontWeight: '700',
+  },
+  fundContainer: {
+    marginHorizontal: 24,
+    marginTop: 16,
+    marginBottom: 100,
+    borderTopWidth: 2,
+    borderTopColor: colors.border,
+    paddingTop: 16,
+  },
+  fundHeader: {
+    marginBottom: 12,
+  },
+  fundRow: {
+    flexDirection: 'row',
+    gap: 12,
+    alignItems: 'flex-end',
+  },
+  fundInput: {
+    flex: 1,
+  },
+  fundButton: {
+    width: 120,
+  },
   executeContainer: {
     marginHorizontal: 24,
     marginBottom: 24,

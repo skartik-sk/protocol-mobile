@@ -1,25 +1,76 @@
 import { router } from 'expo-router';
 import { ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Fingerprint, ScanFace } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
 import DonutChart from '../../components/ui/DonutChart';
 import Input from '../../components/ui/Input';
 import { colors } from '../../constants/colors';
+import { useWalletUi } from '@/components/solana/use-wallet-ui';
+import { useGetBalance } from '@/hooks/use-get-balance';
+import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
+import { getEnclaveAddress, useDepositEnclaveVault, useWithdrawEnclaveVault } from '@/hooks/use-vault';
+
+function EnclaveBalance({ address }: { address: PublicKey }) {
+  const query = useGetBalance({ address: getEnclaveAddress(address) });
+  const sol = (query.data || 0) / LAMPORTS_PER_SOL;
+  const whole = Math.floor(sol).toLocaleString('en-US');
+  const decimal = (sol % 1).toFixed(2).slice(2);
+
+  return (
+    <>
+      <Text style={styles.valueText}>
+        {query.isLoading ? <ActivityIndicator /> : whole}
+        <Text style={styles.valueDecimal}>.{query.isLoading ? '' : decimal}</Text>
+      </Text>
+    </>
+  );
+}
 
 const EnclaveVaultScreen = () => {
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<'deposit' | 'withdraw'>('deposit');
+  const { account } = useWalletUi();
+  const depositEnclave = useDepositEnclaveVault();
+  const withdrawEnclave = useWithdrawEnclaveVault();
+
+  const walletBalanceQuery = useGetBalance({ address: account?.publicKey! });
+  const enclaveBalanceQuery = useGetBalance({
+    address: account ? getEnclaveAddress(account.publicKey) : PublicKey.default,
+  });
 
   const handleBack = () => {
     router.back();
   };
 
   const handleSubmit = () => {
-    // Handle scan & deposit/withdraw logic here
-    console.log(`${mode} amount:`, amount);
+    if (!account) return;
+    if (!amount) return;
+    const parsed = Number(amount);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+
+    const mutation = mode === 'deposit' ? depositEnclave : withdrawEnclave;
+    mutation
+      .mutateAsync({ amount: parsed })
+      .then(() => {
+        console.log(`Enclave ${mode}: ${amount} SOL`);
+        setAmount('');
+      })
+      .catch((err) => console.log(`Error during enclave ${mode}`, err));
+  };
+
+  const handleMaxClick = () => {
+    if (!account) return;
+    if (mode === 'deposit') {
+      const userBalance = walletBalanceQuery.data || 0;
+      const maxDeposit = Math.max(0, userBalance / LAMPORTS_PER_SOL - 0.001);
+      setAmount(maxDeposit.toFixed(6).replace(/\.?0+$/, ''));
+    } else {
+      const vaultBalance = enclaveBalanceQuery.data || 0;
+      setAmount((vaultBalance / LAMPORTS_PER_SOL).toFixed(6).replace(/\.?0+$/, ''));
+    }
   };
 
   return (
@@ -47,16 +98,23 @@ const EnclaveVaultScreen = () => {
         <View style={styles.statsSection}>
           <View style={styles.valueContainer}>
             <Text style={styles.valueLabel}>SECURE_BALANCE</Text>
-            <Text style={styles.valueText}>
-              8,102<Text style={styles.valueDecimal}>.00</Text>
-            </Text>
+            {account ? (
+              <EnclaveBalance address={account.publicKey} />
+            ) : (
+              <Text style={styles.valueText}>
+                0<Text style={styles.valueDecimal}>.00</Text>
+              </Text>
+            )}
             <Text style={styles.valueUnit}>
-              <Text>ENCRYPTED</Text>
+              <Text>SOL</Text>
             </Text>
           </View>
           <View style={styles.chartContainer}>
             <DonutChart
-              data={{ in: 8000, out: 500 }}
+              data={{
+                in: (enclaveBalanceQuery.data || 0) / LAMPORTS_PER_SOL,
+                out: (walletBalanceQuery.data || 0) / LAMPORTS_PER_SOL,
+              }}
               label="SAFETY"
             />
             <Fingerprint size={24} color={colors.blueDark} style={styles.fingerprintOverlay} />
@@ -119,16 +177,22 @@ const EnclaveVaultScreen = () => {
               value={amount}
               onChangeText={setAmount}
               rightLabel="MAX"
+              onRightLabelPress={handleMaxClick}
               keyboardType="number-pad"
             />
 
             <Button
-              title={`Scan & ${mode === 'deposit' ? 'Deposit' : 'Withdraw'}`}
+              title={
+                depositEnclave.isPending || withdrawEnclave.isPending
+                  ? 'SIGNING…'
+                  : `Scan & ${mode === 'deposit' ? 'Deposit' : 'Withdraw'}`
+              }
               variant="accentBackground"
               size="large"
               uppercase={true}
               tracking="widest"
               onPress={handleSubmit}
+              disabled={!account}
               icon={<ScanFace size={24} strokeWidth={1.5} color={colors.background} />}
             />
           </View>

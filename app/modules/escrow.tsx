@@ -1,101 +1,130 @@
 import { router } from 'expo-router';
 import { ArrowRight, ArrowRightLeft, Plus, Shield, X } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
 import Input from '../../components/ui/Input';
 import { colors } from '../../constants/colors';
-
-interface EscrowData {
-  id: number;
-  maker: string;
-  offerAmount: string;
-  offerSymbol: string;
-  requestAmount: string;
-  requestSymbol: string;
-}
+import { useWalletUi } from '@/components/solana/use-wallet-ui';
+import {
+  type EscrowOffer,
+  useCancelEscrow,
+  useGetEscrowLedger,
+  useMakeEscrow,
+  useTakeEscrow,
+} from '@/hooks/use-escrow';
+import { lamportsToSol } from '@/hooks/program-helpers';
 
 const EscrowScreen = () => {
   const [isCreating, setIsCreating] = useState(false);
-
-  const [activeEscrows, setActiveEscrows] = useState<EscrowData[]>([
-    {
-      id: 1,
-      maker: '0x7A...B29',
-      offerAmount: '5.0',
-      offerSymbol: 'SOL',
-      requestAmount: '850',
-      requestSymbol: 'USDC'
-    },
-    {
-      id: 2,
-      maker: '0x9C...E11',
-      offerAmount: '10K',
-      offerSymbol: 'BONK',
-      requestAmount: '0.5',
-      requestSymbol: 'SOL'
-    },
-  ]);
-
   const [newEscrow, setNewEscrow] = useState({
     offerAmount: '',
     requestAmount: '',
-    offerSymbol: 'SOL',
-    requestSymbol: 'USDC',
   });
+  const { account } = useWalletUi();
+
+  const ledger = useGetEscrowLedger();
+  const makeEscrow = useMakeEscrow();
+  const takeEscrow = useTakeEscrow();
+  const cancelEscrow = useCancelEscrow();
+
+  const offers: EscrowOffer[] = ledger.data ?? [];
 
   const handleBack = () => {
     router.back();
   };
 
   const handleCreateEscrow = () => {
-    setIsCreating(true);
-    // Handle escrow creation logic here
-    console.log('Create escrow:', newEscrow);
-    setTimeout(() => setIsCreating(false), 1000);
+    const offerSol = parseFloat(newEscrow.offerAmount) || 0;
+    const requestSol = parseFloat(newEscrow.requestAmount) || 0;
+    if (offerSol <= 0 || requestSol <= 0) return;
+
+    makeEscrow
+      .mutateAsync({ offerSol, requestSol })
+      .then(({ signature }) => {
+        console.log(`Escrow created: ${signature}`);
+        setNewEscrow({ offerAmount: '', requestAmount: '' });
+        setIsCreating(false);
+      })
+      .catch((err) => console.log('Escrow creation failed', err));
   };
 
-  const renderEscrowCard = ({ item }: { item: EscrowData }) => (
-    <Card variant="default" size="medium" style={styles.escrowCard}>
-      {/* Header */}
-      <View style={styles.cardHeader}>
-        <Text style={styles.makerText}>MAKER: {item.maker}</Text>
-        <Text style={styles.statusText}>PENDING</Text>
-      </View>
+  const handleTake = (offer: EscrowOffer) => {
+    takeEscrow
+      .mutateAsync(offer)
+      .then(({ signature }) => console.log(`Swap executed: ${signature}`))
+      .catch((err) => console.log('Take failed', err));
+  };
 
-      {/* Content */}
-      <View style={styles.cardContent}>
-        <View style={styles.lockedSection}>
-          <Text style={styles.sectionLabel}>LOCKED</Text>
-          <Text style={styles.amountText}>{item.offerAmount}</Text>
-          <Text style={styles.symbolBadge}>{item.offerSymbol}</Text>
+  const handleCancel = (offer: EscrowOffer) => {
+    cancelEscrow
+      .mutateAsync(offer)
+      .then(({ signature }) => console.log(`Escrow cancelled: ${signature}`))
+      .catch((err) => console.log('Cancel failed', err));
+  };
+
+  const shortKey = (key: string) => `${key.slice(0, 4)}…${key.slice(-4)}`;
+
+  const renderEscrowCard = ({ item }: { item: EscrowOffer }) => {
+    const isOwnOffer = account ? item.maker.equals(account.publicKey) : false;
+    const pending = takeEscrow.isPending || cancelEscrow.isPending;
+
+    return (
+      <Card variant="default" size="medium" style={styles.escrowCard}>
+        {/* Header */}
+        <View style={styles.cardHeader}>
+          <Text style={styles.makerText}>MAKER: {shortKey(item.maker.toBase58())}</Text>
+          <Text style={styles.statusText}>{isOwnOffer ? 'YOURS' : 'PENDING'}</Text>
         </View>
 
-        <View style={styles.swapArrowContainer}>
-          <View style={styles.swapLine} />
+        {/* Content */}
+        <View style={styles.cardContent}>
+          <View style={styles.lockedSection}>
+            <Text style={styles.sectionLabel}>LOCKED</Text>
+            <Text style={styles.amountText}>{lamportsToSol(item.offerLamports)}</Text>
+            <Text style={styles.symbolBadge}>SOL</Text>
+          </View>
+
           <View style={styles.swapArrowContainer}>
-            <ArrowRightLeft size={14} color={colors.redAccent} style={styles.swapArrow} />
+            <View style={styles.swapLine} />
+            <View style={styles.swapArrowContainer}>
+              <ArrowRightLeft size={14} color={colors.redAccent} style={styles.swapArrow} />
+            </View>
+          </View>
+
+          <View style={styles.requestSection}>
+            <Text style={styles.sectionLabel}>REQ</Text>
+            <Text style={[styles.amountText, { color: colors.redAccent }]}>
+              {lamportsToSol(item.requestLamports)}
+            </Text>
+            <Text style={[styles.symbolBadge, { backgroundColor: colors.redAccentO10 }]}>SOL</Text>
           </View>
         </View>
 
-        <View style={styles.requestSection}>
-          <Text style={styles.sectionLabel}>REQ</Text>
-          <Text style={[styles.amountText, { color: colors.redAccent }]}>{item.requestAmount}</Text>
-          <Text style={[styles.symbolBadge, { backgroundColor: colors.redAccentO10 }]}>
-            {item.requestSymbol}
+        {/* Action Button */}
+        <TouchableOpacity
+          style={styles.actionButton}
+          onPress={() => (isOwnOffer ? handleCancel(item) : handleTake(item))}
+          disabled={pending}
+        >
+          {isOwnOffer ? (
+            <X size={16} color={colors.text} />
+          ) : (
+            <Shield size={16} color={colors.text} />
+          )}
+          <Text style={styles.actionButtonText}>
+            {pending
+              ? 'SIGNING…'
+              : isOwnOffer
+                ? 'Cancel & Reclaim'
+                : 'Sign & Execute Swap'}
           </Text>
-        </View>
-      </View>
-
-      {/* Action Button */}
-      <TouchableOpacity style={styles.actionButton}>
-        <Shield size={16} color={colors.text} />
-        <Text style={styles.actionButtonText}>Sign & Execute Swap</Text>
-      </TouchableOpacity>
-    </Card>
-  );
+        </TouchableOpacity>
+      </Card>
+    );
+  };
 
   const renderNewEscrowForm = () => (
     <Card variant="default" size="large" style={styles.newEscrowCard}>
@@ -111,36 +140,39 @@ const EscrowScreen = () => {
       <View style={styles.escrowForm}>
         <View style={styles.escrowFormRow}>
           <View style={styles.escrowFormField}>
-            <Text style={styles.escrowFormLabel}>YOU OFFER</Text>
+            <Text style={styles.escrowFormLabel}>YOU OFFER (SOL)</Text>
             <Input
               size="medium"
               variant="default"
               placeholder="0.00"
               value={newEscrow.offerAmount}
               onChangeText={(text) => setNewEscrow(prev => ({ ...prev, offerAmount: text }))}
+              keyboardType="decimal-pad"
               style={styles.escrowInput}
             />
           </View>
 
           <View style={styles.escrowFormField}>
-            <Text style={[styles.escrowFormLabel, { color: colors.redAccent }]}>YOU WANT</Text>
+            <Text style={[styles.escrowFormLabel, { color: colors.redAccent }]}>YOU WANT (SOL)</Text>
             <Input
               size="medium"
               variant="accent"
               placeholder="0.00"
               value={newEscrow.requestAmount}
               onChangeText={(text) => setNewEscrow(prev => ({ ...prev, requestAmount: text }))}
+              keyboardType="decimal-pad"
               style={styles.escrowInput}
             />
           </View>
         </View>
 
         <Button
-          title="Mint Escrow Account"
+          title={makeEscrow.isPending ? 'SIGNING…' : 'Mint Escrow Account'}
           variant="secondary"
           size="medium"
           uppercase={true}
           onPress={handleCreateEscrow}
+          disabled={!account || makeEscrow.isPending}
         />
       </View>
     </Card>
@@ -182,11 +214,17 @@ const EscrowScreen = () => {
         <View style={styles.ledgerSection}>
           <View style={styles.ledgerHeader}>
             <Text style={styles.ledgerTitle}>PUBLIC LEDGER</Text>
-            <Text style={styles.ledgerCount}>{activeEscrows.length} ORDERS ACTIVE</Text>
+            <Text style={styles.ledgerCount}>
+              {ledger.isLoading ? 'LOADING…' : `${offers.length} ORDERS ACTIVE`}
+            </Text>
           </View>
 
           <View style={styles.escrowList}>
-            {activeEscrows.map((item) => renderEscrowCard({ item }))}
+            {ledger.isLoading && <ActivityIndicator />}
+            {!ledger.isLoading && offers.length === 0 && (
+              <Text style={styles.emptyLedger}>NO OPEN OFFERS — MINT THE FIRST ONE</Text>
+            )}
+            {offers.map((item) => renderEscrowCard({ item }))}
           </View>
         </View>
       </ScrollView>
@@ -421,6 +459,16 @@ const styles = StyleSheet.create({
   },
   escrowList: {
     paddingBottom: 100, // Space for bottom navigation
+  },
+  emptyLedger: {
+    fontFamily: 'monospace',
+    fontSize: 12,
+    color: colors.text,
+    opacity: 0.5,
+    letterSpacing: 0.1,
+    textTransform: 'uppercase',
+    textAlign: 'center',
+    paddingVertical: 32,
   },
 });
 
